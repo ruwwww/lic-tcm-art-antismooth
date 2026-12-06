@@ -1,0 +1,14 @@
+torch>=2.0.0
+torchvision
+compressai>=1.2.8
+DISTS-pytorch
+lpips
+pytorch-msssim
+timm
+einops
+pillow
+pillow-jxl-plugin
+pillow-avif-plugin
+pandas
+numpy<2.0
+matplotlib
