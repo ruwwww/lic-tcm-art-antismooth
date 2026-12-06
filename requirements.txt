@@ -12,3 +12,4 @@ pillow-avif-plugin
 pandas
 numpy<2.0
 matplotlib
+gradio>=4.0.0
