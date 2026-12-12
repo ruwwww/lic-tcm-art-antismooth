@@ -1,73 +1,134 @@
-# LIC-TCM Art Anti-Smooth: Perceptual Artwork Compression Benchmark & Decoder Fine-Tuning
+# Learned Image Compression with Mixed Transformer-CNN Architectures [CVPR23 Highlight]
 
-**Pretrained Weights on HuggingFace:** [ruwwww/lic-tcm-art-antismooth](https://huggingface.co/ruwwww/lic-tcm-art-antismooth)
+This is the Pytorch repository of the paper "[Learned Image Compression with Mixed Transformer-CNN Architectures](https://arxiv.org/abs/2303.14978)".
 
-An empirical study and prototype for **perceptual artwork hoarding** (anime lineart, painterly digital illustrations, high-res RGBA PNGs up to 44 MP), benchmarking **InterDigital CompressAI** (`cheng2020_attn`, `mbt2018_mean`, `bmshj2018_hyperprior`), **LIC-TCM** (CVPR 2023), and **FTIC** (ICLR 2024) against **JPEG XL**, **AVIF**, **WebP**, and **JPEG 4:4:4**—followed by a **decoder-only (`g_s`) anti-smoothing fine-tuning** of `LIC-TCM (N=128, λ=0.05)` on 17,836 artwork images.
+Please feel free to contact Jinming Liu (jmliu@toki.waseda.jp) or [Heming Sun](https://sun.ynu.ac.jp/) if you have any questions.
 
----
+A TensorFlow2 implementation of [LIC-TCM](https://github.com/Nikolai10/LIC-TCM) is also provided by [Nikolai10](https://github.com/Nikolai10).
 
-## Key Findings
+## Abstract
+Learned image compression (LIC) methods have exhibited promising progress and superior rate-distortion performance compared with classical image compression standards. Most existing LIC methods are Convolutional Neural Networks-based (CNN-based) or Transformer-based, which have different advantages. Exploiting both advantages is a point worth exploring, which has two challenges: 1) how to effectively fuse the two methods? 2) how to achieve higher performance with a suitable complexity? In this paper, we propose an efficient parallel Transformer-CNN Mixture (TCM) block with a controllable complexity to incorporate the local modeling ability of CNN and the non-local modeling ability of transformers to improve the overall architecture of image compression models. Besides, inspired by the recent progress of entropy estimation models and attention modules, we propose a channel-wise entropy model with parameter-efficient swin-transformer-based attention (SWAtten) modules by using channel squeezing. Experimental results demonstrate our proposed method achieves state-of-the-art rate-distortion performances on three different resolution datasets (i.e., Kodak, Tecnick, CLIC Professional Validation) compared to existing LIC methods.
 
-1. **Built-in CompressAI Zoo vs. Classical SoTA (`AVIF` / `JPEG XL`):**
-   - `cheng2020_attn` (max `q6`) is bottlenecked by sequential CPU autoregressive entropy coding (`~39s` decode on `<3.5 MP` images) and plateaus around `LPIPS_alex = 0.038`.
-   - `mbt2018_mean` and `bmshj2018_hyperprior` suffered **26/64 `NaN` reconstruction failures** on CUDA due to 1-ULP floating-point drift between encoder/decoder `h_s(z_hat)` desynchronizing CompressAI's `rANS` entropy decoder.
-   - For visually-lossless archival hoarding (`LPIPS < 0.01`, native alpha/metadata/viewer support, `~15–70 ms` decode), **AVIF (`q80–q90`)** and **JPEG XL (`q90–q95`)** remain the practical SoTA.
+## Architectures
+The overall framework.
 
-2. **Next-Gen Learned Codecs (`LIC-TCM` & `FTIC`):**
-   - **LIC-TCM (`N=128, λ=0.05`)** eliminated `cheng2020_attn`'s 39s CPU bottleneck (`0.69s` decode on 900×1350, `+5.5 dB` PSNR at identical `0.41–0.42 BPP`) with **0 NaNs** across all 8 test images (up to 44 MP).
-   - **FTIC (`MS-SSIM 60.50`)** preserved crisp anime lineart (`0.311 BPP`, `LPIPS 0.0137`), though its official reference `compress()` contains an unvectorized 4-level Python loop.
+<img src="./assets/tcm.png"  style="zoom: 33%;" />
 
-3. **Solving MSE Over-Smoothing at Zero Extra Bitrate (`LIC-TCM Art Anti-Smooth`):**
-   - MSE-trained neural codecs average out fine brush grain and ink strokes (*Perception–Distortion Tradeoff*).
-   - By **freezing `g_a` and all entropy/hyperprior modules** and fine-tuning **only the decoder `g_s`** (`21.1M` / `76.6M` params) for `1,500` steps on `512×512` artwork patches (`17,836` images) with:
-     $$\mathcal{L} = 1.0\,\mathcal{L}_{\text{Charbonnier}} + 0.15\,\text{DISTS} + 1.5\,\text{FocalFreqLoss} + 0.25\,\text{SobelEdge}$$
-   - We achieved **17%–35% LPIPS reduction** and **39%–50% DISTS reduction** across all 8 held-out images at **0.000 extra BPP** and **100% bitstream compatibility** with standard `tcm_n128_005.pth`.
+The proposed entropy model.
 
----
+<img src="./assets/entropy.png"  style="zoom: 33%;" />
 
-## Results: `LIC-TCM Art Anti-Smooth` vs. Baseline (Full Bitstream `compress()` / `decompress()`)
+## Evaluation Results
+RD curves on Kodak.
 
-| Held-Out Image | Size (BPP) | Baseline `LIC-TCM` LPIPS_a | **Art Anti-Smooth** LPIPS_a | LPIPS Δ | Fine-Tuned DISTS |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| `140463133_p0.png` (RGBA 2K) | 92.7 KB (0.146) | 0.0147 | **0.0095** | **-35.4%** | 0.0206 |
-| `danbooru_10112189` (Anime Lineart) | 62.5 KB (0.422) | 0.0173 | **0.0143** | **-17.3%** | **0.0153** *(from 0.0250)* |
-| `danbooru_12302624` (1920×1440) | 90.8 KB (0.269) | 0.0176 | **0.0123** | **-30.1%** | 0.0257 |
-| `danbooru_2047140` (26.5 MP) | 1088.8 KB (0.336) | 0.1032 | **0.0745** | **-27.8%** | 0.0561 |
-| `danbooru_4904897` (44 MP) | 476.1 KB (0.089) | 0.0527 | **0.0363** | **-31.1%** | 0.0551 |
-| `danbooru_5028597` (Painterly) | 256.0 KB (0.708) | 0.0358 | **0.0250** | **-30.2%** | **0.0242** *(from 0.0378)* |
-| `danbooru_5186745` (1214×2092) | 49.1 KB (0.158) | 0.0405 | **0.0283** | **-30.1%** | 0.0382 |
-| `danbooru_9774674` (3000×5000) | 250.4 KB (0.137) | 0.0083 | **0.0062** | **-25.3%** | 0.0218 |
+<img src="./assets/res.png"  style="zoom: 33%;" />
 
----
-
-## Visuals & Benchmarks
-
-### Rate-Distortion Curves
-![Rate-Distortion Curves](assets/rd_perceptual_curves.png)
-
-### Latency vs. Perceptual Quality
-![Speed vs Perceptual Quality](assets/speed_vs_perceptual.png)
-
-### 1:1 Native Pixel Crop Comparisons
-![Painterly 1:1 Crop](assets/crop_comparison_painterly.png)
-![Lineart 1:1 Crop](assets/crop_comparison_lineart.png)
-
----
-
-## Quickstart
-
-```bash
-git clone https://github.com/ruwwww/lic-tcm-art-antismooth.git
-cd lic-tcm-art-antismooth
-pip install -r requirements.txt
-
-# Clone LIC-TCM backbone
-git clone https://github.com/jmliu206/LIC_TCM.git
+## Training
+In the code, N refers to 1/2 of C in the paper, as it represents the number of channels used to be input into the Tensformer and CNN networks respectively. Therefore, for the Small/Middle/Large model, N should be set as 64/96/128.
+``` 
+CUDA_VISIBLE_DEVICES='0' python -u ./train.py -d [path of training dataset] \
+    --cuda --N 128 --lambda 0.05 --epochs 50 --lr_epoch 45 48 \
+    --save_path [path for checkpoint] --save \
+    --checkpoint [path of the pretrained checkpoint]
 ```
 
-Download `tcm_n128_005_art_antismooth.pth` from [ruwwww/lic-tcm-art-antismooth](https://huggingface.co/ruwwww/lic-tcm-art-antismooth), then run:
-- `scripts/eval_tcm_antismooth.py` — full bitstream `compress()` / `decompress()` evaluation
-- `scripts/finetune_tcm_art.py` — decoder-only (`g_s`) anti-smoothing fine-tuning on custom artwork folders
-- `scripts/bench_codecs.py` — CompressAI vs. JPEG XL / AVIF / WebP / JPEG 4:4:4 benchmark
+## Testing
+``` 
+python eval.py --checkpoint [path of the pretrained checkpoint] --data [path of testing dataset] --cuda
+```
 
-*(Note: Pad inputs to a multiple of `p=512` for `LIC-TCM`'s `window_size=8` Swin attention, and tile images `>1536 px` at `1024×1024` for 16 GB VRAM.)*
+## Pretrained Model
+| N | Lambda | Metric | Link |
+|--------|--------|--------|------|
+| 128 | 0.05   | MSE    |   [link](https://drive.google.com/file/d/1TK-CPiD2QwtWJqZoT_OyCtnxdQ7UNP56/view?usp=share_link)   |
+| 64 | 0.05   | MSE    |   [link](https://drive.google.com/file/d/1Quz6_jGJyaG6LMUbT4JuOhhQWxJN26Kh/view?usp=drive_link) |
+| 64 | 0.025   | MSE    |   [link](https://drive.google.com/file/d/1rc4E2Rke1Jd8UnLq73NaXbfAdcBGGPKg/view?usp=drive_link) |
+| 64 | 0.013   | MSE    |   [link](https://drive.google.com/file/d/1UbfQFsrr-Z6SrvZvpX4p1QPta5FCORZ5/view?usp=drive_link) |
+| 64 | 0.0067   | MSE    |   [link](https://drive.google.com/file/d/17THA1IiPStSO6jG4h5clwkw0ySzgLZID/view?usp=drive_link) |
+| 64 | 0.0035   | MSE    |   [link](https://drive.google.com/file/d/1x2rfIQAv8RsjM3zEByDdOZJtEcPU5XZT/view?usp=drive_link) |
+| 64 | 0.0025   | MSE    |   [link](https://drive.google.com/file/d/1zpkW_MCkUWl8nRUlza0L7Fk7dXlXciZd/view?usp=drive_link) |
+
+
+## Reconstructed Samples
+<img src="./assets/visual.png"  style="zoom: 33%;" />
+
+## Related Works
+https://github.com/ZhengxueCheng/Learned-Image-Compression-with-GMM-and-Attention
+
+https://github.com/Googolxx/STF
+
+https://github.com/Nikolai10/SwinT-ChARM
+
+Noted that when our work was completed, the SwinT-ChARM did not yet have the open source code. Therefore, we use our own reproduced results in the paper. For the entropy model in the reproduced code, we use a similar setup of convolutional layers in this code.
+
+
+
+## Notes
+This implementations are not original codes of our CVPR2023 paper, because are rearranged by us. This repo is a re-implementation, but the core codes are almost the same and results are also consistent with original results. 
+
+## CUDA performance options
+
+The default path preserves the upstream FP32 transform and bitstream behavior. This checkout adds optional CUDA acceleration for inference and training. The accelerated paths require a recent NVIDIA GPU and a PyTorch build with CUDA. Triton and Numba are optional. When unavailable, window attention and entropy coding fall back to the PyTorch and CompressAI implementations.
+
+Install the optional acceleration packages in the active environment:
+
+```bash
+python -m pip install numba triton
+```
+
+### Inference
+
+Set `TCM_FP16=1` to run the image analysis transform, synthesis transform, and window attention in FP16. Hyperprior and entropy model operations remain FP32.
+
+```bash
+TCM_FP16=1 python eval.py --checkpoint /path/to/checkpoint.pth --data /path/to/images --cuda
+```
+
+The command above applies to the repository evaluation script. The separate Gradio demo in the parent experiment directory also supports `TCM_FP16=1`.
+
+FP16 can change encoded bytes and reconstructed pixels slightly. Confirm rate and quality on the target dataset before using it in a workflow that requires deterministic bitstreams. Without the environment variable, inference retains the original FP32 behavior.
+
+### Training
+
+Set `TCM_BF16=1` to use BF16 autocast in the image transforms while retaining FP32 entropy model calculations:
+
+```bash
+TCM_BF16=1 CUDA_VISIBLE_DEVICES=0 python -u train.py \
+    -d /path/to/training/dataset \
+    --cuda --N 128 --lambda 0.05 --epochs 50 --lr_epoch 45 48 \
+    --save_path /path/to/checkpoints --save \
+    --checkpoint /path/to/pretrained_checkpoint.pth
+```
+
+BF16 training changes numerical behavior. Validate convergence and final rate-distortion performance against an FP32 run before adopting a checkpoint. Omit `TCM_BF16` for FP32 training. Training uses four data-loader workers by default, which can be overridden with `--num-workers`.
+
+### Entropy coding and compatibility
+
+The optional Numba rANS implementation is in `models/array_ans.py`. It emits streams compatible with CompressAI's existing rANS coder. Models can decode streams produced by either implementation. If Numba is missing, the code uses CompressAI's rANS implementation.
+
+The optimized window attention kernel is in `models/window_attention.py` and is selected for CUDA FP16 inference when Triton is available. Other modes use the PyTorch attention implementation.
+
+Checkpoint loading uses CPU staging to avoid holding an extra checkpoint copy in GPU memory. Existing checkpoint dictionaries with or without a `module.` prefix are supported through `TCM.load_checkpoint(path)`.
+
+### Tests
+
+Run the codec compatibility and CUDA attention tests with:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The rANS test checks byte-for-byte compatibility with CompressAI. The Triton attention test runs when CUDA and Triton are installed and checks all supported head dimensions and shifted windows.
+
+## Citation
+
+```bibtex
+@inproceedings{liu2023tcm,
+  author = {Liu, Jinming and Sun, Heming and Katto, Jiro},
+  title = {Learned Image Compression with Mixed Transformer-CNN Architectures},
+  booktitle = {Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition},
+  pages={1--10},
+  year = {2023}
+}
+```
+
