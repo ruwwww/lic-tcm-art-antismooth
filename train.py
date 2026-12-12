@@ -104,6 +104,7 @@ def configure_optimizers(net, args):
     optimizer = optim.Adam(
         (params_dict[n] for n in sorted(parameters)),
         lr=args.learning_rate,
+        fused=next(net.parameters()).is_cuda,
     )
     aux_optimizer = optim.Adam(
         (params_dict[n] for n in sorted(aux_parameters)),
@@ -119,9 +120,9 @@ def train_one_epoch(
     device = next(model.parameters()).device
 
     for i, d in enumerate(train_dataloader):
-        d = d.to(device)
-        optimizer.zero_grad()
-        aux_optimizer.zero_grad()
+        optimizer.zero_grad(set_to_none=True)
+        d = d.to(device, non_blocking=True)
+        aux_optimizer.zero_grad(set_to_none=True)
 
         out_net = model(d)
 
@@ -252,7 +253,7 @@ def parse_args(argv):
         "-n",
         "--num-workers",
         type=int,
-        default=20,
+        default=4,
         help="Dataloaders threads (default: %(default)s)",
     )
     parser.add_argument(
@@ -343,7 +344,6 @@ def main(argv):
 
     device = "cuda" if args.cuda and torch.cuda.is_available() else "cpu"
     print(device)
-    device = 'cuda'
 
     train_dataloader = DataLoader(
         train_dataset,
@@ -363,6 +363,8 @@ def main(argv):
 
     net = TCM(config=[2,2,2,2,2,2], head_dim=[8, 16, 32, 32, 16, 8], drop_path_rate=0.0, N=args.N, M=320)
     net = net.to(device)
+    if device == "cuda" and os.getenv("TCM_BF16") == "1":
+        net.enable_mixed_transforms(torch.bfloat16)
 
     if args.cuda and torch.cuda.device_count() > 1:
         net = CustomDataParallel(net)
@@ -377,13 +379,15 @@ def main(argv):
     last_epoch = 0
     if args.checkpoint:  # load from previous checkpoint
         print("Loading", args.checkpoint)
-        checkpoint = torch.load(args.checkpoint, map_location=device)
+        checkpoint = torch.load(args.checkpoint, map_location="cpu")
         net.load_state_dict(checkpoint["state_dict"])
         if args.continue_train:
             last_epoch = checkpoint["epoch"] + 1
             optimizer.load_state_dict(checkpoint["optimizer"])
             aux_optimizer.load_state_dict(checkpoint["aux_optimizer"])
             lr_scheduler.load_state_dict(checkpoint["lr_scheduler"])
+
+        del checkpoint
 
     best_loss = float("inf")
     for epoch in range(last_epoch, args.epochs):

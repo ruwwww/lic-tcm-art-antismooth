@@ -91,13 +91,9 @@ def main(argv):
     Bit_rate = 0
     MS_SSIM = 0
     total_time = 0
-    dictory = {}
     if args.checkpoint:  # load from previous checkpoint
         print("Loading", args.checkpoint)
-        checkpoint = torch.load(args.checkpoint, map_location=device)
-        for k, v in checkpoint["state_dict"].items():
-            dictory[k.replace("module.", "")] = v
-        net.load_state_dict(dictory)
+        net.load_checkpoint(args.checkpoint)
     if args.real:
         net.update()
         for img_name in img_list:

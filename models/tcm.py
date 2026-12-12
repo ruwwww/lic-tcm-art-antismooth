@@ -16,11 +16,19 @@ from torch import Tensor
 import torch
 
 from einops import rearrange 
-from einops.layers.torch import Rearrange
 
 from timm.models.layers import trunc_normal_, DropPath
-import numpy as np
 import math
+
+try:
+    from . import array_ans
+except ImportError:
+    array_ans = None
+
+try:
+    from .window_attention import attention as fused_attention
+except ImportError:
+    fused_attention = None
 
 
 SCALES_MIN = 0.11
@@ -157,6 +165,11 @@ class WMSA(nn.Module):
         trunc_normal_(self.relative_position_params, std=.02)
         self.relative_position_params = torch.nn.Parameter(self.relative_position_params.view(2*window_size-1, 2*window_size-1, self.n_heads).transpose(1,2).transpose(0,1))
 
+        coords = torch.arange(window_size)
+        grid = torch.stack(torch.meshgrid(coords, coords, indexing="ij")).flatten(1)
+        offsets = grid[:, :, None] - grid[:, None, :] + window_size - 1
+        self.register_buffer("relative_index", offsets, persistent=False)
+
     def generate_mask(self, h, w, p, shift):
         """ generating the mask of SW-MSA
         Args:
@@ -190,26 +203,45 @@ class WMSA(nn.Module):
         w_windows = x.size(2)
         x = rearrange(x, 'b w1 w2 p1 p2 c -> b (w1 w2) (p1 p2) c', p1=self.window_size, p2=self.window_size)
         qkv = self.embedding_layer(x)
-        q, k, v = rearrange(qkv, 'b nw np (threeh c) -> threeh b nw np c', c=self.head_dim).chunk(3, dim=0)
-        sim = torch.einsum('hbwpc,hbwqc->hbwpq', q, k) * self.scale
-        sim = sim + rearrange(self.relative_embedding(), 'h p q -> h 1 1 p q')
-        if self.type != 'W':
-            attn_mask = self.generate_mask(h_windows, w_windows, self.window_size, shift=self.window_size//2)
-            sim = sim.masked_fill_(attn_mask, float("-inf"))
-
-        probs = nn.functional.softmax(sim, dim=-1)
-        output = torch.einsum('hbwij,hbwjc->hbwic', probs, v)
-        output = rearrange(output, 'h b w p c -> b w p (h c)')
+        if (fused_attention is not None and qkv.is_cuda and not torch.is_grad_enabled()
+                and qkv.dtype == torch.float16 and self.window_size == 8
+                and self.head_dim in (8, 16, 32)):
+            output = fused_attention(qkv, self.relative_embedding(), h_windows, w_windows, self.type != 'W')
+        else:
+            output = self._attention(qkv, h_windows, w_windows)
+        del qkv
         output = self.linear(output)
         output = rearrange(output, 'b (w1 w2) (p1 p2) c -> b (w1 p1) (w2 p2) c', w1=h_windows, p1=self.window_size)
 
         if self.type!='W': output = torch.roll(output, shifts=(self.window_size//2, self.window_size//2), dims=(1,2))
         return output
 
+    def _attention(self, qkv, h_windows, w_windows):
+        q, k, v = rearrange(qkv, 'b nw np (threeh c) -> threeh b nw np c', c=self.head_dim).chunk(3, dim=0)
+        bias = self.relative_embedding()[:, None, None]
+        mask = None
+        if self.type != 'W':
+            mask = self.generate_mask(h_windows, w_windows, self.window_size, shift=self.window_size//2)
+
+        # Preserve the FP32 GEMM batch geometry used by existing bitstreams.
+        sim = torch.einsum('hbwpc,hbwqc->hbwpq', q, k)
+        if torch.is_grad_enabled():
+            sim = sim * self.scale + bias
+        else:
+            sim.mul_(self.scale).add_(bias)
+        if mask is not None:
+            sim.masked_fill_(mask, float("-inf"))
+        if torch.is_grad_enabled():
+            probs = F.softmax(sim, dim=-1)
+        else:
+            probs = torch.softmax(sim, dim=-1, out=sim)
+        del sim
+        output = torch.einsum('hbwij,hbwjc->hbwic', probs, v)
+        del probs
+        return rearrange(output, 'h b w p c -> b w p (h c)')
+
     def relative_embedding(self):
-        cord = torch.tensor(np.array([[i, j] for i in range(self.window_size) for j in range(self.window_size)]))
-        relation = cord[:, None, :] - cord[None, :, :] + self.window_size -1
-        return self.relative_position_params[:, relation[:,:,0].long(), relation[:,:,1].long()]
+        return self.relative_position_params[:, self.relative_index[0], self.relative_index[1]]
 
 class Block(nn.Module):
     def __init__(self, input_dim, output_dim, head_dim, window_size, drop_path, type='W', input_resolution=None):
@@ -256,9 +288,9 @@ class ConvTransBlock(nn.Module):
     def forward(self, x):
         conv_x, trans_x = torch.split(self.conv1_1(x), (self.conv_dim, self.trans_dim), dim=1)
         conv_x = self.conv_block(conv_x) + conv_x
-        trans_x = Rearrange('b c h w -> b h w c')(trans_x)
+        trans_x = trans_x.permute(0, 2, 3, 1)
         trans_x = self.trans_block(trans_x)
-        trans_x = Rearrange('b h w c -> b c h w')(trans_x)
+        trans_x = trans_x.permute(0, 3, 1, 2)
         res = self.conv1_2(torch.cat((conv_x, trans_x), dim=1))
         x = x + res
         return x
@@ -299,10 +331,10 @@ class SwinBlock(nn.Module):
             padding_row = (self.window_size - x.size(-2)) // 2
             padding_col = (self.window_size - x.size(-1)) // 2
             x = F.pad(x, (padding_col, padding_col+1, padding_row, padding_row+1))
-        trans_x = Rearrange('b c h w -> b h w c')(x)
+        trans_x = x.permute(0, 2, 3, 1)
         trans_x = self.block_1(trans_x)
         trans_x =  self.block_2(trans_x)
-        trans_x = Rearrange('b h w c -> b c h w')(trans_x)
+        trans_x = trans_x.permute(0, 3, 1, 2)
         if resize:
             x = F.pad(x, (-padding_col, -padding_col-1, -padding_row, -padding_row-1))
         return trans_x
@@ -317,6 +349,7 @@ class TCM(CompressionModel):
         self.max_support_slices = max_support_slices
         dim = N
         self.M = M
+        self.transform_dtype = None
         dpr = [x.item() for x in torch.linspace(0, drop_path_rate, sum(config))]
         begin = 0
 
@@ -416,6 +449,21 @@ class TCM(CompressionModel):
         self.entropy_bottleneck = EntropyBottleneck(192)
         self.gaussian_conditional = GaussianConditional(None)
 
+    def enable_mixed_transforms(self, dtype):
+        """Use CUDA tensor cores for image transforms, keeping entropy predictions in FP32."""
+        if dtype not in (torch.float16, torch.bfloat16):
+            raise ValueError("Expected float16 or bfloat16")
+        self.transform_dtype = dtype
+        self.g_a.to(memory_format=torch.channels_last)
+        self.g_s.to(memory_format=torch.channels_last)
+
+    def image_transform(self, module, x):
+        if self.transform_dtype is None or not x.is_cuda:
+            return module(x)
+        with torch.autocast("cuda", dtype=self.transform_dtype):
+            result = module(x.contiguous(memory_format=torch.channels_last))
+        return result.float().contiguous()
+
     def update(self, scale_table=None, force=False):
         if scale_table is None:
             scale_table = get_scale_table()
@@ -424,7 +472,7 @@ class TCM(CompressionModel):
         return updated
     
     def forward(self, x):
-        y = self.g_a(x)
+        y = self.image_transform(self.g_a, x)
         y_shape = y.shape[2:]
         z = self.h_a(y)
         _, z_likelihoods = self.entropy_bottleneck(z)
@@ -470,13 +518,19 @@ class TCM(CompressionModel):
         means = torch.cat(mu_list, dim=1)
         scales = torch.cat(scale_list, dim=1)
         y_likelihoods = torch.cat(y_likelihood, dim=1)
-        x_hat = self.g_s(y_hat)
+        x_hat = self.image_transform(self.g_s, y_hat)
 
         return {
             "x_hat": x_hat,
             "likelihoods": {"y": y_likelihoods, "z": z_likelihoods},
             "para":{"means": means, "scales":scales, "y":y}
         }
+
+    def load_checkpoint(self, path):
+        """Copy model weights into place without staging optimizer state on the GPU."""
+        checkpoint = torch.load(path, map_location="cpu")
+        weights = checkpoint.get("state_dict", checkpoint)
+        self.load_state_dict({key.removeprefix("module."): value for key, value in weights.items()})
 
     def load_state_dict(self, state_dict):
         update_registered_buffers(
@@ -497,8 +551,14 @@ class TCM(CompressionModel):
         net.load_state_dict(state_dict)
         return net
 
+    def _scale_indexes(self, scale):
+        # CompressAI counts thresholds strictly below each bounded scale.
+        gaussian = self.gaussian_conditional
+        scale = gaussian.lower_bound_scale(scale)
+        return torch.bucketize(scale.contiguous(), gaussian.scale_table[:-1], out_int32=True)
+
     def compress(self, x):
-        y = self.g_a(x)
+        y = self.image_transform(self.g_a, x)
         y_shape = y.shape[2:]
 
         z = self.h_a(y)
@@ -510,17 +570,8 @@ class TCM(CompressionModel):
 
         y_slices = y.chunk(self.num_slices, 1)
         y_hat_slices = []
-        y_scales = []
-        y_means = []
-
-        cdf = self.gaussian_conditional.quantized_cdf.tolist()
-        cdf_lengths = self.gaussian_conditional.cdf_length.reshape(-1).int().tolist()
-        offsets = self.gaussian_conditional.offset.reshape(-1).int().tolist()
-
-        encoder = BufferedRansEncoder()
         symbols_list = []
         indexes_list = []
-        y_strings = []
 
         for slice_index, y_slice in enumerate(y_slices):
             support_slices = (y_hat_slices if self.max_support_slices < 0 else y_hat_slices[:self.max_support_slices])
@@ -535,13 +586,12 @@ class TCM(CompressionModel):
             scale = self.cc_scale_transforms[slice_index](scale_support)
             scale = scale[:, :, :y_shape[0], :y_shape[1]]
 
-            index = self.gaussian_conditional.build_indexes(scale)
+            index = self._scale_indexes(scale)
             y_q_slice = self.gaussian_conditional.quantize(y_slice, "symbols", mu)
             y_hat_slice = y_q_slice + mu
 
-            symbols_list.extend(y_q_slice.reshape(-1).tolist())
-            indexes_list.extend(index.reshape(-1).tolist())
-
+            symbols_list.append(y_q_slice.reshape(-1))
+            indexes_list.append(index.reshape(-1))
 
             lrp_support = torch.cat([mean_support, y_hat_slice], dim=1)
             lrp = self.lrp_transforms[slice_index](lrp_support)
@@ -549,14 +599,20 @@ class TCM(CompressionModel):
             y_hat_slice += lrp
 
             y_hat_slices.append(y_hat_slice)
-            y_scales.append(scale)
-            y_means.append(mu)
 
-        encoder.encode_with_indexes(symbols_list, indexes_list, cdf, cdf_lengths, offsets)
-        y_string = encoder.flush()
-        y_strings.append(y_string)
+        symbols = torch.cat(symbols_list)
+        indexes = torch.cat(indexes_list)
+        if array_ans is not None:
+            y_string = array_ans.encode(symbols, indexes, array_ans.tables(self.gaussian_conditional))
+        else:
+            encoder = BufferedRansEncoder()
+            encoder.encode_with_indexes(symbols.tolist(), indexes.tolist(), *self._cdf_lists())
+            y_string = encoder.flush()
+        return {"strings": [[y_string], z_strings], "shape": z.size()[-2:]}
 
-        return {"strings": [y_strings, z_strings], "shape": z.size()[-2:]}
+    def _cdf_lists(self):
+        gaussian = self.gaussian_conditional
+        return gaussian.quantized_cdf.tolist(), gaussian.cdf_length.tolist(), gaussian.offset.tolist()
 
     def _likelihood(self, inputs, scales, means=None):
         half = float(0.5)
@@ -588,12 +644,13 @@ class TCM(CompressionModel):
         y_string = strings[0][0]
 
         y_hat_slices = []
-        cdf = self.gaussian_conditional.quantized_cdf.tolist()
-        cdf_lengths = self.gaussian_conditional.cdf_length.reshape(-1).int().tolist()
-        offsets = self.gaussian_conditional.offset.reshape(-1).int().tolist()
 
-        decoder = RansDecoder()
-        decoder.set_stream(y_string)
+        if array_ans is not None:
+            decoder = array_ans.Decoder(y_string, array_ans.tables(self.gaussian_conditional))
+        else:
+            decoder = RansDecoder()
+            decoder.set_stream(y_string)
+            cdfs = self._cdf_lists()
 
         for slice_index in range(self.num_slices):
             support_slices = (y_hat_slices if self.max_support_slices < 0 else y_hat_slices[:self.max_support_slices])
@@ -607,10 +664,13 @@ class TCM(CompressionModel):
             scale = self.cc_scale_transforms[slice_index](scale_support)
             scale = scale[:, :, :y_shape[0], :y_shape[1]]
 
-            index = self.gaussian_conditional.build_indexes(scale)
+            index = self._scale_indexes(scale)
 
-            rv = decoder.decode_stream(index.reshape(-1).tolist(), cdf, cdf_lengths, offsets)
-            rv = torch.Tensor(rv).reshape(1, -1, y_shape[0], y_shape[1])
+            if array_ans is not None:
+                rv = decoder.decode(index)
+            else:
+                values = decoder.decode_stream(index.reshape(-1).tolist(), *cdfs)
+                rv = torch.tensor(values, dtype=torch.int32).reshape_as(index)
             y_hat_slice = self.gaussian_conditional.dequantize(rv, mu)
 
             lrp_support = torch.cat([mean_support, y_hat_slice], dim=1)
@@ -621,6 +681,6 @@ class TCM(CompressionModel):
             y_hat_slices.append(y_hat_slice)
 
         y_hat = torch.cat(y_hat_slices, dim=1)
-        x_hat = self.g_s(y_hat).clamp_(0, 1)
+        x_hat = self.image_transform(self.g_s, y_hat).clamp_(0, 1)
 
         return {"x_hat": x_hat}

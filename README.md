@@ -66,8 +66,63 @@ Noted that when our work was completed, the SwinT-ChARM did not yet have the ope
 ## Notes
 This implementations are not original codes of our CVPR2023 paper, because are rearranged by us. This repo is a re-implementation, but the core codes are almost the same and results are also consistent with original results. 
 
-## Citation
+## CUDA performance options
+
+The default path preserves the upstream FP32 transform and bitstream behavior. This checkout adds optional CUDA acceleration for inference and training. The accelerated paths require a recent NVIDIA GPU and a PyTorch build with CUDA. Triton and Numba are optional. When unavailable, window attention and entropy coding fall back to the PyTorch and CompressAI implementations.
+
+Install the optional acceleration packages in the active environment:
+
+```bash
+python -m pip install numba triton
 ```
+
+### Inference
+
+Set `TCM_FP16=1` to run the image analysis transform, synthesis transform, and window attention in FP16. Hyperprior and entropy model operations remain FP32.
+
+```bash
+TCM_FP16=1 python eval.py --checkpoint /path/to/checkpoint.pth --data /path/to/images --cuda
+```
+
+The command above applies to the repository evaluation script. The separate Gradio demo in the parent experiment directory also supports `TCM_FP16=1`.
+
+FP16 can change encoded bytes and reconstructed pixels slightly. Confirm rate and quality on the target dataset before using it in a workflow that requires deterministic bitstreams. Without the environment variable, inference retains the original FP32 behavior.
+
+### Training
+
+Set `TCM_BF16=1` to use BF16 autocast in the image transforms while retaining FP32 entropy model calculations:
+
+```bash
+TCM_BF16=1 CUDA_VISIBLE_DEVICES=0 python -u train.py \
+    -d /path/to/training/dataset \
+    --cuda --N 128 --lambda 0.05 --epochs 50 --lr_epoch 45 48 \
+    --save_path /path/to/checkpoints --save \
+    --checkpoint /path/to/pretrained_checkpoint.pth
+```
+
+BF16 training changes numerical behavior. Validate convergence and final rate-distortion performance against an FP32 run before adopting a checkpoint. Omit `TCM_BF16` for FP32 training. Training uses four data-loader workers by default, which can be overridden with `--num-workers`.
+
+### Entropy coding and compatibility
+
+The optional Numba rANS implementation is in `models/array_ans.py`. It emits streams compatible with CompressAI's existing rANS coder. Models can decode streams produced by either implementation. If Numba is missing, the code uses CompressAI's rANS implementation.
+
+The optimized window attention kernel is in `models/window_attention.py` and is selected for CUDA FP16 inference when Triton is available. Other modes use the PyTorch attention implementation.
+
+Checkpoint loading uses CPU staging to avoid holding an extra checkpoint copy in GPU memory. Existing checkpoint dictionaries with or without a `module.` prefix are supported through `TCM.load_checkpoint(path)`.
+
+### Tests
+
+Run the codec compatibility and CUDA attention tests with:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The rANS test checks byte-for-byte compatibility with CompressAI. The Triton attention test runs when CUDA and Triton are installed and checks all supported head dimensions and shifted windows.
+
+## Citation
+
+```bibtex
 @inproceedings{liu2023tcm,
   author = {Liu, Jinming and Sun, Heming and Katto, Jiro},
   title = {Learned Image Compression with Mixed Transformer-CNN Architectures},
