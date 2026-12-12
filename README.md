@@ -14,6 +14,17 @@ python docs/profiling/capture.py codec image.png --checkpoint tcm_n128_005_art_a
 
 Replace `image.png` with your image. This times a 1024 × 1024 crop. Add `--mixed` for FP16 transforms. For full images, see the [service measurements](docs/profiling/README.md#service-results). The Gradio demo in `app.py` and the artwork scripts under `scripts/` use experiment-specific paths. Check their model and checkpoint locations before running them on another machine.
 
+## FP16 batch compression
+
+Use the [batch CLI](scripts/batch_tcm.py) for folders of PNG, JPEG or WebP artwork. It uses the bundled N128 model, CUDA Graphs, Triton and Numba. It keeps the service's tile layout and RGB conversion. Alpha and metadata are discarded.
+
+```bash
+python scripts/batch_tcm.py encode ./images ./packed --checkpoint tcm_n128_005_art_antismooth.pth
+python scripts/batch_tcm.py decode ./packed ./restored --checkpoint tcm_n128_005_art_antismooth.pth
+```
+
+The CLI mirrors the directory tree and appends `.tcm` on encode and `.png` on decode. Existing outputs are skipped unless you pass `--overwrite`. Use the same weights for both commands. The [batch measurements and API guide](docs/profiling/batch.md) cover warm throughput, startup costs and comparison with the original FP16 outputs.
+
 ## LIC-TCM backbone (CVPR 2023)
 
 This is the Pytorch repository of the paper "[Learned Image Compression with Mixed Transformer-CNN Architectures](https://arxiv.org/abs/2303.14978)".

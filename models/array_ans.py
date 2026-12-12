@@ -48,19 +48,22 @@ def _encode(symbols, indexes, cdf, lengths, offsets):
 
 
 @njit(cache=True, nogil=True, boundscheck=True)
-def _decode(words, pos, state, indexes, cdf, lengths, offsets):
+def _decode(words, pos, state, indexes, cdf, lengths, offsets, lookup=None):
     symbols = np.empty(indexes.size, dtype=np.int32)
     for i in range(indexes.size):
         row = indexes[i]
         end = lengths[row] - 2
         slot = state & MASK
-        lo, hi = 0, end + 1
-        while lo + 1 < hi:
-            mid = (lo + hi) // 2
-            if cdf[row, mid] <= slot:
-                lo = mid
-            else:
-                hi = mid
+        if lookup is not None:
+            lo = int(lookup[row, slot])
+        else:
+            lo, hi = 0, end + 1
+            while lo + 1 < hi:
+                mid = (lo + hi) // 2
+                if cdf[row, mid] <= slot:
+                    lo = mid
+                else:
+                    hi = mid
         start = cdf[row, lo]
         freq = cdf[row, lo + 1] - start
         state = freq * (state >> PRECISION) + slot - start
@@ -98,18 +101,29 @@ def encode(symbols, indexes, cdfs):
     return _encode(symbols.cpu().numpy(), indexes.cpu().numpy(), *cdfs).tobytes()
 
 
+def inverse_cdf(cdfs):
+    """Map every 16-bit slot to its symbol once per frozen distribution."""
+    cdf, lengths, _ = cdfs
+    table = np.empty((len(lengths), 1 << PRECISION), dtype=np.uint16)
+    for row, length in enumerate(lengths):
+        frequencies = np.diff(cdf[row, :length])
+        table[row] = np.repeat(np.arange(length - 1, dtype=np.uint16), frequencies)
+    return table
+
+
 class Decoder:
-    def __init__(self, stream, cdfs):
+    def __init__(self, stream, cdfs, lookup=None):
         self.words = np.frombuffer(stream, dtype="<u4")
         self.state = int.from_bytes(stream[:8], "little")
         if not LOWER <= self.state < (1 << 63):
             raise ValueError("Invalid initial rANS state")
         self.pos = 2
         self.cdfs = cdfs
+        self.lookup = lookup
 
     def decode(self, indexes):
         values, self.pos, self.state = _decode(
-            self.words, self.pos, self.state, indexes.flatten().cpu().numpy(), *self.cdfs
+            self.words, self.pos, self.state, indexes.flatten().cpu().numpy(), *self.cdfs, self.lookup
         )
         return torch.from_numpy(values).reshape(indexes.shape)
 

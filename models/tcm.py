@@ -557,14 +557,32 @@ class TCM(CompressionModel):
         scale = gaussian.lower_bound_scale(scale)
         return torch.bucketize(scale.contiguous(), gaussian.scale_table[:-1], out_int32=True)
 
-    def compress(self, x):
-        y = self.image_transform(self.g_a, x)
+    def _predict_slice(self, slice_index, y_hat_slices, latent_means, latent_scales, y_shape):
+        support_slices = (y_hat_slices if self.max_support_slices < 0 else y_hat_slices[:self.max_support_slices])
+
+        mean_support = torch.cat([latent_means] + support_slices, dim=1)
+        mean_support = self.atten_mean[slice_index](mean_support)
+        mu = self.cc_mean_transforms[slice_index](mean_support)
+        mu = mu[:, :, :y_shape[0], :y_shape[1]]
+
+        scale_support = torch.cat([latent_scales] + support_slices, dim=1)
+        scale_support = self.atten_scale[slice_index](scale_support)
+        scale = self.cc_scale_transforms[slice_index](scale_support)
+        scale = scale[:, :, :y_shape[0], :y_shape[1]]
+
+        index = self._scale_indexes(scale)
+        return mean_support, mu, index
+
+    def _refine_slice(self, slice_index, mean_support, y_hat_slice):
+        lrp_support = torch.cat([mean_support, y_hat_slice], dim=1)
+        lrp = self.lrp_transforms[slice_index](lrp_support)
+        lrp = 0.5 * torch.tanh(lrp)
+        y_hat_slice += lrp
+
+        return y_hat_slice
+
+    def _encode_slices(self, y, z_hat):
         y_shape = y.shape[2:]
-
-        z = self.h_a(y)
-        z_strings = self.entropy_bottleneck.compress(z)
-        z_hat = self.entropy_bottleneck.decompress(z_strings, z.size()[-2:])
-
         latent_scales = self.h_scale_s(z_hat)
         latent_means = self.h_mean_s(z_hat)
 
@@ -574,34 +592,28 @@ class TCM(CompressionModel):
         indexes_list = []
 
         for slice_index, y_slice in enumerate(y_slices):
-            support_slices = (y_hat_slices if self.max_support_slices < 0 else y_hat_slices[:self.max_support_slices])
-
-            mean_support = torch.cat([latent_means] + support_slices, dim=1)
-            mean_support = self.atten_mean[slice_index](mean_support)
-            mu = self.cc_mean_transforms[slice_index](mean_support)
-            mu = mu[:, :, :y_shape[0], :y_shape[1]]
-
-            scale_support = torch.cat([latent_scales] + support_slices, dim=1)
-            scale_support = self.atten_scale[slice_index](scale_support)
-            scale = self.cc_scale_transforms[slice_index](scale_support)
-            scale = scale[:, :, :y_shape[0], :y_shape[1]]
-
-            index = self._scale_indexes(scale)
+            mean_support, mu, index = self._predict_slice(
+                slice_index, y_hat_slices, latent_means, latent_scales, y_shape)
             y_q_slice = self.gaussian_conditional.quantize(y_slice, "symbols", mu)
             y_hat_slice = y_q_slice + mu
 
             symbols_list.append(y_q_slice.reshape(-1))
             indexes_list.append(index.reshape(-1))
 
-            lrp_support = torch.cat([mean_support, y_hat_slice], dim=1)
-            lrp = self.lrp_transforms[slice_index](lrp_support)
-            lrp = 0.5 * torch.tanh(lrp)
-            y_hat_slice += lrp
-
-            y_hat_slices.append(y_hat_slice)
+            y_hat_slices.append(self._refine_slice(slice_index, mean_support, y_hat_slice))
 
         symbols = torch.cat(symbols_list)
         indexes = torch.cat(indexes_list)
+        return symbols, indexes
+
+    def compress(self, x):
+        y = self.image_transform(self.g_a, x)
+
+        z = self.h_a(y)
+        z_strings = self.entropy_bottleneck.compress(z)
+        z_hat = self.entropy_bottleneck.decompress(z_strings, z.size()[-2:])
+
+        symbols, indexes = self._encode_slices(y, z_hat)
         if array_ans is not None:
             y_string = array_ans.encode(symbols, indexes, array_ans.tables(self.gaussian_conditional))
         else:
@@ -653,18 +665,8 @@ class TCM(CompressionModel):
             cdfs = self._cdf_lists()
 
         for slice_index in range(self.num_slices):
-            support_slices = (y_hat_slices if self.max_support_slices < 0 else y_hat_slices[:self.max_support_slices])
-            mean_support = torch.cat([latent_means] + support_slices, dim=1)
-            mean_support = self.atten_mean[slice_index](mean_support)
-            mu = self.cc_mean_transforms[slice_index](mean_support)
-            mu = mu[:, :, :y_shape[0], :y_shape[1]]
-
-            scale_support = torch.cat([latent_scales] + support_slices, dim=1)
-            scale_support = self.atten_scale[slice_index](scale_support)
-            scale = self.cc_scale_transforms[slice_index](scale_support)
-            scale = scale[:, :, :y_shape[0], :y_shape[1]]
-
-            index = self._scale_indexes(scale)
+            mean_support, mu, index = self._predict_slice(
+                slice_index, y_hat_slices, latent_means, latent_scales, y_shape)
 
             if array_ans is not None:
                 rv = decoder.decode(index)
@@ -673,12 +675,7 @@ class TCM(CompressionModel):
                 rv = torch.tensor(values, dtype=torch.int32).reshape_as(index)
             y_hat_slice = self.gaussian_conditional.dequantize(rv, mu)
 
-            lrp_support = torch.cat([mean_support, y_hat_slice], dim=1)
-            lrp = self.lrp_transforms[slice_index](lrp_support)
-            lrp = 0.5 * torch.tanh(lrp)
-            y_hat_slice += lrp
-
-            y_hat_slices.append(y_hat_slice)
+            y_hat_slices.append(self._refine_slice(slice_index, mean_support, y_hat_slice))
 
         y_hat = torch.cat(y_hat_slices, dim=1)
         x_hat = self.image_transform(self.g_s, y_hat).clamp_(0, 1)

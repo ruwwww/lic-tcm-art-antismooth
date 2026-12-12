@@ -1,0 +1,28 @@
+layers
+3x3 shape (1, 256, 512, 512) fp16_ms 6.840672016143799 int8_ms 13.440511703491211 mean_absolute_error 0.006212013773620129 max 0.06201171875
+1x1 shape (1, 256, 512, 512) fp16_ms 2.4788800477981567 int8_ms 2.2382240295410156 mean_absolute_error 0.0041181473061442375 max 0.0439453125
+mlp shape (1, 512, 512, 512) fp16_ms 0.8214399814605713 int8_ms 1.8831360340118408 mean_absolute_error 0.0027488123159855604 max 0.033203125
+
+pointwise
+fp16 111.90789274405688 112.94312799873296
+pointwise 111.50393488060217 113.02846475155093
+0 same_stream False same_tensor False rgb_changed_fraction 0.25045299530029297 original_bytes_psnr 9180 48.74139 int8_bytes_psnr 9048 48.72253
+1 same_stream False same_tensor False rgb_changed_fraction 0.7017641067504883 original_bytes_psnr 49864 39.73697 int8_bytes_psnr 49904 39.70847
+2 same_stream False same_tensor False rgb_changed_fraction 0.8252992630004883 original_bytes_psnr 42412 41.48764 int8_bytes_psnr 42468 41.43472
+3 same_stream False same_tensor False rgb_changed_fraction 0.5351715087890625 original_bytes_psnr 10176 46.50188 int8_bytes_psnr 10164 46.45066
+4 same_stream False same_tensor False rgb_changed_fraction 0.6271905899047852 original_bytes_psnr 4368 52.36327 int8_bytes_psnr 4468 52.03688
+5 same_stream False same_tensor False rgb_changed_fraction 0.8890705108642578 original_bytes_psnr 103376 37.73908 int8_bytes_psnr 103288 37.71041
+6 same_stream False same_tensor False rgb_changed_fraction 0.6060800552368164 original_bytes_psnr 12840 45.52638 int8_bytes_psnr 12844 45.52641
+7 same_stream False same_tensor False rgb_changed_fraction 0.6404409408569336 original_bytes_psnr 17560 45.24351 int8_bytes_psnr 17540 45.11369
+
+both
+fp16 111.74956962349825 112.77720387442969
+both 114.50056500325445 115.6784027480171
+0 same_stream False same_tensor False rgb_changed_fraction 0.24327373504638672 original_bytes_psnr 9180 48.74139 int8_bytes_psnr 9056 48.7018
+1 same_stream False same_tensor False rgb_changed_fraction 0.7041759490966797 original_bytes_psnr 49864 39.73697 int8_bytes_psnr 49924 39.73327
+2 same_stream False same_tensor False rgb_changed_fraction 0.831817626953125 original_bytes_psnr 42412 41.48764 int8_bytes_psnr 42496 41.44351
+3 same_stream False same_tensor False rgb_changed_fraction 0.5477361679077148 original_bytes_psnr 10176 46.50188 int8_bytes_psnr 10180 46.49322
+4 same_stream False same_tensor False rgb_changed_fraction 0.6352958679199219 original_bytes_psnr 4368 52.36327 int8_bytes_psnr 4504 52.0948
+5 same_stream False same_tensor False rgb_changed_fraction 0.9003076553344727 original_bytes_psnr 103376 37.73908 int8_bytes_psnr 103484 37.7114
+6 same_stream False same_tensor False rgb_changed_fraction 0.6216564178466797 original_bytes_psnr 12840 45.52638 int8_bytes_psnr 12860 45.50199
+7 same_stream False same_tensor False rgb_changed_fraction 0.6545629501342773 original_bytes_psnr 17560 45.24351 int8_bytes_psnr 17500 45.1099

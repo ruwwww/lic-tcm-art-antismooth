@@ -1,5 +1,7 @@
 # LIC-TCM hardware profile on the RTX 5060 Ti
 
+See the [subsequent FP16 batch profile](batch.md) for CUDA Graphs, fused kernels and the directory compressor.
+
 Measured on 12 December 2026 with the optimized [TCM implementation](../../models/tcm.py) at `c51bb8a`. The fastest configuration had a median 1024 × 1024 round trip of **351 ms** with mixed FP16 transforms, Triton attention and Numba rANS. The same optimized codec with FP32 transforms took **667 ms**. For the eight full images, the FP16 service took **59.12 s** versus **113.18 s** for the original service (1.91×). These results are far short of 1000×.
 
 **Choose FP32 for matching previous outputs.** Both recorded hashes matched the original for all eight images in optimized FP32. FP16 changed every stream and RGB hash. If those differences are acceptable, use FP16 for inference. Use BF16 selectively for decoder training. It gave little speedup in our small full-model training workload.
