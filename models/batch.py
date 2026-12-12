@@ -9,16 +9,30 @@ import torch
 from . import array_ans
 
 
+_CAPTURE_STREAMS = {}
+
+
+def _capture_stream(device):
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    stream = _CAPTURE_STREAMS.get(index)
+    if stream is None:
+        stream = torch.cuda.Stream(device=device)
+        _CAPTURE_STREAMS[index] = stream
+    return stream
+
+
 class _Graph:
     def __init__(self, fn):
-        stream = torch.cuda.Stream()
-        stream.wait_stream(torch.cuda.current_stream())
+        current = torch.cuda.current_stream()
+        stream = _capture_stream(current.device)
+        stream.wait_stream(current)
         with torch.cuda.stream(stream):
             fn()
         stream.synchronize()
         self.graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(self.graph, stream=stream):
             self.output = fn()
+        current.wait_stream(stream)
         self.graph.replay()
 
     def __call__(self):
