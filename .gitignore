@@ -129,3 +129,14 @@ dmypy.json
 # Pyre type checker
 .pyre/
 ./run.sh
+
+# Local artwork, checkpoints and profiler captures
+*.pth
+*.pth.tar
+*.safetensors
+*.bin
+samples/
+out/
+.DS_Store
+*.nsys-rep
+*.ncu-rep

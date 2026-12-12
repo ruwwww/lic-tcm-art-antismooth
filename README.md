@@ -1,4 +1,20 @@
-# Learned Image Compression with Mixed Transformer-CNN Architectures [CVPR23 Highlight]
+# LIC-TCM Art Anti-Smooth
+
+This project fine-tunes the LIC-TCM synthesis transform (`g_s`) to preserve brushwork and line art. The [artwork study](docs/artwork-study.md) includes the decoder training recipe, rate–distortion curves and crop comparisons. The [CUDA profiling report](docs/profiling/README.md) measures service latency, GPU kernels and training steps on a GeForce RTX 5060 Ti.
+
+## Quick start
+
+Install a CUDA build of PyTorch for your GPU and the project dependencies. Download [the anti-smoothing weights](https://huggingface.co/ruwwww/lic-tcm-art-antismooth) into the repository root. The optimized backbone is included.
+
+```bash
+python -m pip install -r requirements.txt
+python -m pip install numba triton tensorboard
+python docs/profiling/capture.py codec image.png --checkpoint tcm_n128_005_art_antismooth.pth --steps 10
+```
+
+Replace `image.png` with your image. This times a 1024 × 1024 crop. Add `--mixed` for FP16 transforms. For full images, see the [service measurements](docs/profiling/README.md#service-results). The Gradio demo in `app.py` and the artwork scripts under `scripts/` use experiment-specific paths. Check their model and checkpoint locations before running them on another machine.
+
+## LIC-TCM backbone (CVPR 2023)
 
 This is the Pytorch repository of the paper "[Learned Image Compression with Mixed Transformer-CNN Architectures](https://arxiv.org/abs/2303.14978)".
 
@@ -32,9 +48,12 @@ CUDA_VISIBLE_DEVICES='0' python -u ./train.py -d [path of training dataset] \
     --checkpoint [path of the pretrained checkpoint]
 ```
 
-## Testing
-``` 
-python eval.py --checkpoint [path of the pretrained checkpoint] --data [path of testing dataset] --cuda
+## Evaluation
+
+Use `--real` to encode and decode actual bitstreams. Without it the script estimates bitrate from likelihoods.
+
+```bash
+python eval.py --checkpoint tcm_n128_005_art_antismooth.pth --data /path/to/images --cuda --real
 ```
 
 ## Pretrained Model
@@ -78,15 +97,9 @@ python -m pip install numba triton
 
 ### Inference
 
-Set `TCM_FP16=1` to run the image analysis transform, synthesis transform, and window attention in FP16. Hyperprior and entropy model operations remain FP32.
+The profiling script accepts `--mixed` for FP16 inference. In Python, call `model.enable_mixed_transforms(torch.float16)` on the CUDA model and run under `torch.inference_mode()`. The image transforms use autocast and channels-last layout. The hyperprior and entropy prediction stay in FP32.
 
-```bash
-TCM_FP16=1 python eval.py --checkpoint /path/to/checkpoint.pth --data /path/to/images --cuda
-```
-
-The command above applies to the repository evaluation script. The separate Gradio demo in the parent experiment directory also supports `TCM_FP16=1`.
-
-FP16 can change encoded bytes and reconstructed pixels slightly. Confirm rate and quality on the target dataset before using it in a workflow that requires deterministic bitstreams. Without the environment variable, inference retains the original FP32 behavior.
+The optimized service measured in the report reads `TCM_FP16=1`. The repository's `eval.py` and `app.py` do not read this variable. FP16 changed both encoded bytes and reconstructed pixels in all eight recorded examples. Use FP32 when reproducing existing streams matters.
 
 ### Training
 
