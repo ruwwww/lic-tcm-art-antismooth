@@ -25,7 +25,7 @@ python scripts/batch_tcm.py decode ./packed ./restored --checkpoint tcm_n128_005
 
 The CLI mirrors the directory tree and appends `.tcm` on encode and `.png` on decode. Existing outputs are skipped unless you pass `--overwrite`. Use the same weights for both commands. The [batch measurements and API guide](docs/profiling/batch.md) cover warm throughput, startup costs and comparison with the original FP16 outputs.
 
-The [single-launch experiment](docs/profiling/one-graph.md) measures a complete encode and decode in one CUDA graph, a single GPU kernel for batch entropy encoding and the updated CPU rANS implementation.
+The [latest RTX 5060 Ti measurements](docs/profiling/fusion.md) show **183.95 ms per 1024 × 1024 tile** for a warmed batch of eight, including encode and decode. The [single-launch experiment](docs/profiling/one-graph.md) also measures a complete round trip in one CUDA graph and a single GPU kernel for batch entropy encoding.
 
 ## LIC-TCM backbone (CVPR 2023)
 

@@ -8,8 +8,10 @@ import triton.language as tl
 def _attention(QKV, Bias, Out, rows, cols, scale,
                HEADS: tl.constexpr, DIM: tl.constexpr, SHIFT: tl.constexpr, SPATIAL: tl.constexpr):
     # One program per window and head. Scores and probabilities stay on chip.
-    window = tl.program_id(0)
-    head = tl.program_id(1)
+    # Schedule neighboring heads together. Their QKV vectors occupy
+    # adjacent bytes in the same cache lines for the entire window.
+    window = tl.program_id(0) // HEADS
+    head = tl.program_id(0) % HEADS
     channels: tl.constexpr = HEADS * DIM
     token = tl.arange(0, 64)
     d = tl.arange(0, tl.constexpr(max(DIM, 16)))
@@ -47,9 +49,8 @@ def attention(qkv, bias, rows, cols, shift, *, spatial=False):
     heads = bias.shape[0]
     dim = width // (3 * heads)
     out = qkv.new_empty((batch, windows, tokens, width // 3))
-    _attention[(batch * rows * cols, heads)](
+    _attention[(batch * rows * cols * heads,)](
         qkv.contiguous(), bias.contiguous(), out, rows, cols, dim ** -0.5,
         heads, dim, shift, spatial, num_warps=2
     )
     return out
-
