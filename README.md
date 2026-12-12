@@ -25,6 +25,8 @@ python scripts/batch_tcm.py decode ./packed ./restored --checkpoint tcm_n128_005
 
 The CLI mirrors the directory tree and appends `.tcm` on encode and `.png` on decode. Existing outputs are skipped unless you pass `--overwrite`. Use the same weights for both commands. The [batch measurements and API guide](docs/profiling/batch.md) cover warm throughput, startup costs and comparison with the original FP16 outputs.
 
+The [single-launch experiment](docs/profiling/one-graph.md) measures a complete encode and decode in one CUDA graph, a single GPU kernel for batch entropy encoding and the updated CPU rANS implementation.
+
 ## LIC-TCM backbone (CVPR 2023)
 
 This is the Pytorch repository of the paper "[Learned Image Compression with Mixed Transformer-CNN Architectures](https://arxiv.org/abs/2303.14978)".

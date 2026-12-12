@@ -135,7 +135,7 @@ class TileCodec:
 
     def _encode_cpu(self, event, symbols, indexes, z):
         event.synchronize()
-        y_string = array_ans.encode(symbols, indexes, self.y_tables)
+        y_string = array_ans.encode(symbols, indexes, self.y_tables, array_ans.reciprocal_tables())
         z_string = array_ans.encode(z.flatten(), self.z_indexes.flatten(), self.z_tables)
         # The demo serializes a distinct torch.Size per tile. Reusing the same
         # object changes pickle memoization and hence the container bytes.

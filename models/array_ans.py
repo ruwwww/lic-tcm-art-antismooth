@@ -1,8 +1,12 @@
 """Array-based rANS for CompressAI's 16-bit CDFs and 4-bit bypass values."""
 
+from functools import lru_cache
+
 import numpy as np
 import torch
-from numba import njit
+from llvmlite import ir
+from numba import njit, types
+from numba.extending import intrinsic
 
 
 # One 64-bit state, renormalized with little-endian 32-bit words.
@@ -11,8 +15,32 @@ PRECISION = 16
 MASK = (1 << PRECISION) - 1
 
 
+@intrinsic
+def _mul_high(typing_context, x, m):
+    """Upper word of an unsigned 64 x 64 multiplication."""
+    def codegen(context, builder, signature, args):
+        wide = ir.IntType(128)
+        product = builder.mul(builder.zext(args[0], wide), builder.zext(args[1], wide))
+        return builder.trunc(builder.lshr(product, ir.Constant(wide, 64)), ir.IntType(64))
+    return types.int64(types.int64, types.uint64), codegen
+
+
+@lru_cache(maxsize=1)
+def reciprocal_tables():
+    # After renormalization 0 < state < 2**63. Rounding the reciprocal up
+    # adds less than 1 / 2**(k+1) <= 1 / freq to the quotient, so the floor
+    # is exact. Frequency 1 is handled directly.
+    mult = np.zeros((1 << PRECISION) + 1, dtype=np.uint64)
+    shifts = np.zeros_like(mult, dtype=np.uint8)
+    for f in range(2, len(mult)):
+        k = (f - 1).bit_length() - 1
+        mult[f] = ((1 << (64 + k)) + f - 1) // f
+        shifts[f] = k
+    return mult, shifts
+
+
 @njit(cache=True, nogil=True, boundscheck=True)
-def _encode(symbols, indexes, cdf, lengths, offsets):
+def _encode(symbols, indexes, cdf, lengths, offsets, reciprocal=None):
     # Even an escaped int32 needs at most two words, plus the final state.
     words = np.empty(2 * symbols.size + 2, dtype=np.uint32)
     pos = words.size
@@ -41,7 +69,11 @@ def _encode(symbols, indexes, cdf, lengths, offsets):
             pos -= 1
             words[pos] = state
             state >>= 32
-        state = ((state // freq) << PRECISION) + state % freq + start
+        if reciprocal is None:
+            state = ((state // freq) << PRECISION) + state % freq + start
+        else:
+            q = state if freq == 1 else _mul_high(state, reciprocal[0][freq]) >> reciprocal[1][freq]
+            state += q * ((1 << PRECISION) - freq) + start
     words[pos - 2] = state
     words[pos - 1] = state >> 32
     return words[pos - 2:]
@@ -97,8 +129,8 @@ def tables(gaussian):
     ))
 
 
-def encode(symbols, indexes, cdfs):
-    return _encode(symbols.cpu().numpy(), indexes.cpu().numpy(), *cdfs).tobytes()
+def encode(symbols, indexes, cdfs, reciprocal=None):
+    return _encode(symbols.cpu().numpy(), indexes.cpu().numpy(), *cdfs, reciprocal).tobytes()
 
 
 def inverse_cdf(cdfs):

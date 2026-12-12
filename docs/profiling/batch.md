@@ -1,5 +1,7 @@
 # FP16 batch compression on the RTX 5060 Ti
 
+With the latest CPU rANS optimization, a batch of eight averaged **224.50 ms per tile** for encode and decode. The [follow-up measurements](one-graph.md) also cover one graph submission per round trip and GPU entropy coding. The measurements below describe the initial batch implementation.
+
 The optimized path processed one 1024 × 1024 tile in **225.55 ms** on average within a batch of eight (median across five batches). The original FP16 path took **342.79 ms** in the same run. This gives **1.52× throughput** and **215.1 ms per megapixel**. A single warmed tile took **255.14 ms** with the new path. The same N128 artwork checkpoint was used throughout.
 
 ## Run on folders
